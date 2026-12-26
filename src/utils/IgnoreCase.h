@@ -29,7 +29,7 @@ namespace utils::IgnoreCase {
 
     } // namespace detail
 
-    struct Less{
+    struct Less {
 
         // Tell the standard library the comparison operator is templated.
         using is_transparent = void;
@@ -50,6 +50,28 @@ namespace utils::IgnoreCase {
         }
 
     }; // struct Less
+
+    struct EqualTo {
+
+        // Tell the standard library the comparison operator is templated.
+        using is_transparent = void;
+
+        bool
+        operator ()(std::string_view a,
+                    std::string_view b)
+            const noexcept;
+
+        template <typename A,
+                  typename B>
+        bool
+        operator ()(const A& a,
+                    const B& b)
+            const noexcept
+        {
+            return operator ()(detail::to_sv(a), detail::to_sv(b));
+        }
+
+    }; // struct EqualTo
 
     bool
     Equal(std::string_view a,

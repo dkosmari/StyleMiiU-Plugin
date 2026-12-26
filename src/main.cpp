@@ -6,6 +6,7 @@
 #include <flat_map>
 #include <flat_set>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -285,13 +286,21 @@ namespace {
     };
 
     struct Loaded {
-        std::string theme;
-        std::string men;
-        std::string men2;
-        std::string cafeBarista;
-        std::string bgm;
-        std::string font;
-        std::string content;
+        std::filesystem::path theme;
+        std::filesystem::path men;
+        std::filesystem::path men2;
+        std::filesystem::path cafeBarista;
+        std::filesystem::path bgm;
+        std::filesystem::path font;
+        std::filesystem::path content;
+
+        void
+        clear();
+    };
+
+    struct PrefixPath {
+        std::filesystem::path prefix;
+        std::filesystem::path path;
     };
 
     /*-----------*/
@@ -404,6 +413,10 @@ namespace {
     std::string
     GetBundledFileName(const ThemeInfo& theme,
                        const std::filesystem::path& file);
+
+    std::string
+    GetSimplePathLabel(const std::filesystem::path& input,
+                       bool withCategory = true);
 
     ScanResult&
     GetScanResult();
@@ -532,6 +545,10 @@ namespace {
     RemovePrefix(const std::filesystem::path& input,
                  const std::filesystem::path& prefix);
 
+    std::filesystem::path
+    RemoveSuffix(const std::filesystem::path& input,
+                 const std::filesystem::path& suffix);
+
     ScanResult
     ScanFiles()
         noexcept;
@@ -539,8 +556,15 @@ namespace {
     void
     SetFallbacksIfNeeded(ReplaceParams& args);
 
+    PrefixPath
+    SplitPrefixPath(const std::filesystem::path& input);
+
     StringSet
     SplitString(const std::string& input);
+
+    bool
+    StartsWith(const std::filesystem::path& input,
+               const std::filesystem::path& prefix);
 
     template <typename T>
     void
@@ -677,6 +701,18 @@ namespace {
 
 #endif
 
+    void
+    Loaded::clear()
+    {
+        theme.clear();
+        men.clear();
+        men2.clear();
+        cafeBarista.clear();
+        bgm.clear();
+        font.clear();
+        content.clear();
+    }
+
     bool
     CalledFromWiiUMenu()
         noexcept
@@ -790,6 +826,52 @@ namespace {
     {
         // name = ThemeDir/filename (no ext)
         return (theme.dir / file.stem()).native();
+    }
+
+    std::string
+    GetSimplePathLabel(const std::filesystem::path& input,
+                       bool withCategory)
+    {
+        using utils::IgnoreCase::Equal;
+
+        std::filesystem::path root;
+        if (StartsWith(input, themes_root))
+            root = themes_root;
+        else if (StartsWith(input, bgms_root))
+            root = bgms_root;
+        else if (StartsWith(input, fonts_root))
+            root = fonts_root;
+
+        // If not in a known root, return the full path.
+        if (root.empty())
+            return input.native();
+
+        std::filesystem::path category;
+        if (withCategory)
+            category = root.filename();
+
+        auto catFile = RemovePrefix(input, root);
+        auto [entry, file] = SplitPrefixPath(catFile);
+
+        const auto filename = input.filename();
+        const auto stem = filename.stem();
+
+        // For special files, ignore the filename, report only the category/entry
+        for (auto sp : { "Men.pack"sv,
+                         "Men2.pack"sv,
+                         "cafe_barista_men.bfsar"sv,
+                         "BGM.bfstm"sv })
+            if (Equal(filename, sp))
+                return (category / entry).native();
+
+        /*
+         * When catFile is "SomeName/.../SomeName.ext", assume "SomeName" is enough to identify
+         * the file.
+         */
+        if (Equal(entry, stem))
+            return (category / entry).native();
+
+        return (category / entry / stem).native();
     }
 
     ScanResult&
@@ -936,11 +1018,9 @@ namespace {
 
             LOG_INFO("Loaded font: %s",
                      fontPath.c_str());
-            auto fontRel = RemovePrefix(fontPath, fonts_root);
-            fontRel.replace_extension();
-            gLoaded.font = fontRel.native();
+            gLoaded.font = fontPath;
             if (gCfg.showNotification) {
-                std::string text = "Font: " + gLoaded.font;
+                std::string text = "Font: "s + GetSimplePathLabel(gLoaded.font);
                 NotificationModule_AddInfoNotification(text.c_str());
             }
 
@@ -1067,7 +1147,7 @@ namespace {
     void
     PickAndApplyTheme()
     {
-        gLoaded = {};
+        gLoaded.clear();
 
         if (!gCfg.themeManagerEnabled)
             return;
@@ -1154,18 +1234,16 @@ namespace {
         if (success) {
 
             if (!gCfg.mashupThemes) {
-                gLoaded.theme       = themeName;
+                gLoaded.theme       = RemoveSuffix(args.content, "content");
             } else {
-                gLoaded.men         = args.menPack.parent_path().filename().native();
-                gLoaded.men2        = args.men2Pack.parent_path().filename().native();
-                gLoaded.cafeBarista = args.cafeBaristaMenBfsar.parent_path().filename().native();
-                gLoaded.content     = args.content.filename().native();
+                gLoaded.men         = args.menPack;
+                gLoaded.men2        = args.men2Pack;
+                gLoaded.cafeBarista = args.cafeBaristaMenBfsar;
+                gLoaded.content     = args.content;
             }
 
             // For BGM, show folder and file name.
-            auto bgmRel = RemovePrefix(args.bgmBfstm, bgms_root);
-            bgmRel.replace_extension();
-            gLoaded.bgm = bgmRel.native();
+            gLoaded.bgm = args.bgmBfstm;
 
             if (gCfg.showNotification) {
 
@@ -1182,32 +1260,37 @@ namespace {
                     return;
 
                 if (!gLoaded.content.empty()){
-                    std::string text = "Content: " + gLoaded.content;
+                    std::string text = "Content: "s
+                        + GetSimplePathLabel(gLoaded.content, false);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
                 if (!gLoaded.bgm.empty()) {
-                    std::string text = "BGM: " + gLoaded.bgm;
+                    std::string text = "BGM: "s + GetSimplePathLabel(gLoaded.bgm);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
                 if (!gLoaded.cafeBarista.empty()){
-                    std::string text = "cafe_barista_men.bfsar: " + gLoaded.cafeBarista;
+                    std::string text = "cafe_barista_men.bfsar: "s
+                        + GetSimplePathLabel(gLoaded.cafeBarista, false);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
                 if (!gLoaded.men2.empty()){
-                    std::string text = "Men2.pack: " + gLoaded.men2;
+                    std::string text = "Men2.pack: "s
+                        + GetSimplePathLabel(gLoaded.men2, false);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
                 if (!gLoaded.men.empty()){
-                    std::string text = "Men.pack: " + gLoaded.men;
+                    std::string text = "Men.pack: "s
+                        + GetSimplePathLabel(gLoaded.men, false);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
                 if (!gLoaded.theme.empty()) {
-                    std::string text = "Theme: " + gLoaded.theme;
+                    std::string text = "Theme: "s
+                        + GetSimplePathLabel(gLoaded.theme, false);
                     NotificationModule_AddInfoNotification(text.c_str());
                 }
 
@@ -1309,7 +1392,7 @@ namespace {
             return PickAnyEnabledFont();
 
         const auto& themes = GetScanResult().themes;
-        const auto& themeName = gLoaded.theme;
+        const auto themeName = gLoaded.theme.filename().native();
 
         if (!themeName.empty()) {
             auto it = themes.find(themeName);
@@ -1772,14 +1855,39 @@ namespace {
     RemovePrefix(const std::filesystem::path& input,
                  const std::filesystem::path& prefix)
     {
-        auto [inputIt, prefixIt] = std::ranges::mismatch(input, prefix);
-        if (prefixIt == prefix.end()) {
-            std::filesystem::path result;
-            for (; inputIt != input.end(); ++inputIt)
-                result /= *inputIt;
-            return result;
-        }
-        return input;
+        auto [inputIt, prefixIt] = std::ranges::mismatch(
+            input,
+            prefix,
+            utils::IgnoreCase::EqualTo{}
+        );
+        if (prefixIt != prefix.end())
+            return input;
+
+        std::filesystem::path result;
+        for (; inputIt != input.end(); ++inputIt)
+            result /= *inputIt;
+        return result;
+    }
+
+    std::filesystem::path
+    RemoveSuffix(const std::filesystem::path& input,
+                 const std::filesystem::path& suffix)
+    {
+        auto rInput = input | std::views::reverse;
+        auto rSuffix = suffix | std::views::reverse;
+        auto [rInputIt, rSuffixIt] = std::ranges::mismatch(
+            rInput,
+            rSuffix,
+            utils::IgnoreCase::EqualTo{}
+        );
+        if (rSuffixIt != rSuffix.end())
+            return input;
+
+        std::filesystem::path result;
+        for (auto it = input.begin(); it != rInputIt.base(); ++it)
+            result /= *it;
+
+        return result;
     }
 
     ScanResult
@@ -1921,6 +2029,37 @@ namespace {
         return result;
     }
 
+    PrefixPath
+    SplitPrefixPath(const std::filesystem::path& input)
+    {
+        std::filesystem::path prefix;
+        std::filesystem::path path;
+
+        for (auto& element : input) {
+            if (prefix.empty())
+                prefix = element;
+            else
+                path /= element;
+        }
+
+        if (path.empty())
+            std::swap(prefix, path);
+
+        return { prefix, path };
+    }
+
+    bool
+    StartsWith(const std::filesystem::path& input,
+               const std::filesystem::path& prefix)
+    {
+        auto [inputIt, prefixIt] = std::ranges::mismatch(
+            input,
+            prefix,
+            utils::IgnoreCase::EqualTo{}
+        );
+        return prefixIt == prefix.end();
+    }
+
     template <typename T>
     void
     StoreVar(const char* key,
@@ -2058,26 +2197,53 @@ ConfigMenuOpenedCallback(WUPSConfigCategoryHandle rootHandle)
 
         // Show last loaded theme
         if (!gLoaded.theme.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded theme: " + gLoaded.theme));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded theme: "s + GetSimplePathLabel(gLoaded.theme, false)
+                )
+            );
 
         if (!gLoaded.content.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded Content: " + gLoaded.content));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded Content: "s + GetSimplePathLabel(gLoaded.content, false)
+                )
+            );
 
         if (!gLoaded.men.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded Men: " + gLoaded.men));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded Men: "s + GetSimplePathLabel(gLoaded.men, false)
+                )
+            );
 
         if (!gLoaded.men2.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded Men2: " + gLoaded.men2));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded Men2: "s + GetSimplePathLabel(gLoaded.men2, false)
+                )
+            );
 
         if (!gLoaded.cafeBarista.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded cafe_barista_men: "
-                                                + gLoaded.cafeBarista));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded cafe_barista_men: "s + GetSimplePathLabel(gLoaded.cafeBarista)
+                )
+            );
 
         if (!gLoaded.bgm.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded BGM: " + gLoaded.bgm));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded BGM: "s + GetSimplePathLabel(gLoaded.bgm)
+                )
+            );
 
         if (!gLoaded.font.empty())
-            root.add(WUPSConfigItemStub::Create("Loaded font: " + gLoaded.font));
+            root.add(
+                WUPSConfigItemStub::Create(
+                    "Loaded font: "s + GetSimplePathLabel(gLoaded.font)
+                )
+            );
 
         // Now build categories for themes and fonts
         using enum wupsext::ConfigToggleItemGroup::Mode;
@@ -2201,7 +2367,6 @@ ConfigMenuClosedCallback()
     if (!gCfg.shuffleBgms && gCfg.enabledBgms.size() > 1)
         LOG_WARN("Inconsistent state: "
                  "enabledBgms.size() > 1 but shuffleBgms is false!");
-
 
     if (!gCfg.shuffleFonts && gCfg.enabledFonts.size() > 1)
         LOG_WARN("Inconsistent state: "

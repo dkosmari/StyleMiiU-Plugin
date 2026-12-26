@@ -18,6 +18,17 @@ namespace utils::IgnoreCase {
     }
 
     bool
+    EqualTo::operator ()(std::string_view a,
+                         std::string_view b)
+        const noexcept
+    {
+        if (a.size() != b.size())
+            return false;
+        int r = strncasecmp(a.data(), b.data(), a.size());
+        return r == 0;
+    }
+
+    bool
     Equal(std::string_view a,
           std::string_view b)
         noexcept
